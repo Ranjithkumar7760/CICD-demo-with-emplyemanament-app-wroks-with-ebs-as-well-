@@ -1,0 +1,1 @@
+export default function EmptyState({ message = 'No employees found.' }) { return <div className="empty-state"><div className="empty-icon">○</div><h3>{message}</h3><p>Try adjusting your filters or add a new employee.</p></div>; }

@@ -1,0 +1,180 @@
+name: Build and deploy to EC2
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: peopleboard-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --prefix backend
+      - run: npm test --prefix backend
+
+  build-and-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      EC2_SECURITY_GROUP_ID: ${{ vars.EC2_SECURITY_GROUP_ID }}
+      EC2_SSH_USER: ${{ vars.EC2_SSH_USER }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate deployment settings
+        run: |
+          test -n "$AWS_REGION" || { echo "Set the AWS_REGION repository variable"; exit 1; }
+          test -n "$DOCKERHUB_USERNAME" || { echo "Set the DOCKERHUB_USERNAME repository variable"; exit 1; }
+          test -n "$EC2_SECURITY_GROUP_ID" || { echo "Set the EC2_SECURITY_GROUP_ID repository variable"; exit 1; }
+          test -n "$EC2_SSH_USER" || { echo "Set the EC2_SSH_USER repository variable"; exit 1; }
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/peopleboard-backend:latest
+            ${{ vars.DOCKERHUB_USERNAME }}/peopleboard-backend:${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/peopleboard-frontend:latest
+            ${{ vars.DOCKERHUB_USERNAME }}/peopleboard-frontend:${{ github.sha }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy to EC2 over SSH
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          APP_ENV_FILE: ${{ secrets.APP_ENV_FILE }}
+          EC2_SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -n "$APP_ENV_FILE" || { echo "Set the APP_ENV_FILE repository secret"; exit 1; }
+          test -n "$EC2_SSH_PRIVATE_KEY" || { echo "Set the EC2_SSH_PRIVATE_KEY repository secret"; exit 1; }
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo "DOCKERHUB_USERNAME must contain only lowercase letters, digits, underscores, or hyphens."
+            exit 1
+          fi
+
+          mapfile -t HOSTS < <(
+            aws ec2 describe-instances \
+              --filters \
+                "Name=tag:Application,Values=peopleboard" \
+                "Name=instance-state-name,Values=running" \
+              --query 'Reservations[].Instances[?PublicIpAddress != `null`].PublicIpAddress[]' \
+              --output text | tr '\t' '\n' | sed '/^$/d;/^None$/d'
+          )
+          if [ "${#HOSTS[@]}" -eq 0 ]; then
+            echo "No running public EC2 instances tagged Application=peopleboard."
+            exit 1
+          fi
+
+          RULE_ADDED=false
+          RUNNER_CIDR=""
+          WORK_DIR=$(mktemp -d)
+          KEY_FILE="$WORK_DIR/ec2_key"
+          KNOWN_HOSTS="$WORK_DIR/known_hosts"
+
+          cleanup() {
+            if [ "$RULE_ADDED" = true ]; then
+              aws ec2 revoke-security-group-ingress \
+                --group-id "$EC2_SECURITY_GROUP_ID" \
+                --protocol tcp \
+                --port 22 \
+                --cidr "$RUNNER_CIDR" >/dev/null || echo "Warning: failed to remove temporary SSH rule."
+            fi
+            rm -rf "$WORK_DIR"
+          }
+          trap cleanup EXIT
+
+          printf '%s\n' "$EC2_SSH_PRIVATE_KEY" > "$KEY_FILE"
+          printf '%s' "$APP_ENV_FILE" > "$WORK_DIR/.env"
+          chmod 600 "$KEY_FILE" "$WORK_DIR/.env"
+          ssh-keygen -y -f "$KEY_FILE" >/dev/null
+          SSH_OPTS=(-i "$KEY_FILE" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" -o ConnectTimeout=10)
+
+          RUNNER_IP=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
+          if [[ ! "$RUNNER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Could not determine the GitHub runner's public IPv4 address."
+            exit 1
+          fi
+          RUNNER_CIDR="${RUNNER_IP}/32"
+          if aws ec2 authorize-security-group-ingress \
+            --group-id "$EC2_SECURITY_GROUP_ID" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "$RUNNER_CIDR" >/dev/null; then
+            RULE_ADDED=true
+          elif ! aws ec2 describe-security-groups \
+            --group-ids "$EC2_SECURITY_GROUP_ID" \
+            --output json | jq -e --arg cidr "$RUNNER_CIDR" \
+              '[.SecurityGroups[0].IpPermissions[]? | select(.IpProtocol == "tcp" and .FromPort == 22 and .ToPort == 22) | .IpRanges[]?.CidrIp] | index($cidr) != null' >/dev/null; then
+            echo "Could not temporarily allow SSH from the GitHub runner."
+            exit 1
+          fi
+
+          for host in "${HOSTS[@]}"; do
+            target="${EC2_SSH_USER}@${host}"
+            connected=false
+            for attempt in $(seq 1 36); do
+              if ssh "${SSH_OPTS[@]}" "$target" true >/dev/null 2>&1; then
+                connected=true
+                break
+              fi
+              sleep 5
+            done
+            if [ "$connected" != true ]; then
+              echo "Could not connect to $target over SSH."
+              exit 1
+            fi
+
+            ssh "${SSH_OPTS[@]}" "$target" 'mkdir -p ~/peopleboard-deploy && chmod 700 ~/peopleboard-deploy'
+            scp "${SSH_OPTS[@]}" docker-compose.ec2.yml deploy/deploy-ec2.sh \
+              "$WORK_DIR/.env" "$target:peopleboard-deploy/"
+            ssh "${SSH_OPTS[@]}" "$target" \
+              "chmod 600 ~/peopleboard-deploy/.env && \
+               sudo install -d -m 755 /opt/peopleboard && \
+               sudo install -m 600 ~/peopleboard-deploy/.env /opt/peopleboard/.env && \
+               sudo install -m 644 ~/peopleboard-deploy/docker-compose.ec2.yml /opt/peopleboard/compose.yaml && \
+               sudo install -m 755 ~/peopleboard-deploy/deploy-ec2.sh /opt/peopleboard/deploy.sh && \
+               sudo /opt/peopleboard/deploy.sh '$IMAGE_TAG' '$DOCKERHUB_USERNAME'"
+          done
