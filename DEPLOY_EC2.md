@@ -42,7 +42,6 @@ Add these **repository variables**:
 | --- | --- |
 | `AWS_REGION` | AWS region for the EC2 instance, such as `ap-south-1` |
 | `DOCKERHUB_USERNAME` | Your lowercase Docker Hub username |
-| `EC2_SSH_USER` | `ubuntu` for Ubuntu Server |
 
 Add these **repository secrets**:
 
@@ -53,6 +52,8 @@ Add these **repository secrets**:
 | `DOCKERHUB_TOKEN` | Docker Hub access token |
 | `EC2_SSH_PRIVATE_KEY` | Full contents of the EC2 key-pair private key file (`.pem`) |
 | `APP_ENV_FILE` | Full production `.env` contents described below |
+
+The workflow defaults the SSH user to `ubuntu`. `AWS_REGION` and `DOCKERHUB_USERNAME` must be repository variables (not values inside `APP_ENV_FILE`).
 
 `APP_ENV_FILE` should include the production database settings and JWT secret. Use [.env.example](.env.example) as a template. Set `DB_HOST` to the private RDS endpoint, `DB_PORT=5432`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSL=true`, `JWT_SECRET` to a unique value of at least 32 characters, `CORS_ORIGIN` to the site's origin, and `FRONTEND_PORT=80`. Do not add quotes around the whole file or commit it. The workflow transfers it to `/opt/peopleboard/.env` with owner-only permissions.
 

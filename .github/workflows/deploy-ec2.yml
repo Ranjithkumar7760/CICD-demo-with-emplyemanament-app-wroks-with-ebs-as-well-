@@ -31,7 +31,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
-      EC2_SSH_USER: ${{ vars.EC2_SSH_USER }}
+      EC2_SSH_USER: ${{ vars.EC2_SSH_USER || 'ubuntu' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +39,6 @@ jobs:
         run: |
           test -n "$AWS_REGION" || { echo "Set the AWS_REGION repository variable"; exit 1; }
           test -n "$DOCKERHUB_USERNAME" || { echo "Set the DOCKERHUB_USERNAME repository variable"; exit 1; }
-          test -n "$EC2_SSH_USER" || { echo "Set the EC2_SSH_USER repository variable"; exit 1; }
 
       - uses: docker/setup-buildx-action@v3
 
