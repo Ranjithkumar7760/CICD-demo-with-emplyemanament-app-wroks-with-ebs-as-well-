@@ -1,6 +1,6 @@
 # EC2 deployment with GitHub Actions, Docker, and SSH
 
-The workflow tests the backend, builds and pushes Docker images to Docker Hub, finds running EC2 instances tagged `Application=peopleboard`, and deploys to them over SSH. GitHub Actions authenticates to AWS with an IAM access key and logs in to EC2 using the EC2 key-pair private key stored as a GitHub secret. The workflow temporarily allows SSH from its own public IP in the configured security group and removes that rule when deployment finishes.
+The workflow tests the backend, builds and pushes Docker images to Docker Hub, finds running EC2 instances tagged `Application=peopleboard`, and deploys to them over SSH. GitHub Actions authenticates to AWS with an IAM access key and logs in to EC2 using the EC2 key-pair private key stored as a GitHub secret. It does not modify security groups or ports.
 
 This setup uses Ubuntu Server 24.04 LTS, an EC2 public IPv4 address, and Amazon RDS (PostgreSQL) for persistent database storage. No SSM, Parameter Store, or EC2 instance role is required for application deployment.
 
@@ -15,7 +15,7 @@ Create a Docker Hub access token with permission to push images. EC2 pulls these
 
 ## 2. Create AWS credentials for GitHub Actions
 
-Create a dedicated IAM user for deployment. Do not use root credentials or grant administrator permissions. Create an access key for the user and attach an inline policy like this, replacing the region, AWS account ID, and security group ID:
+Create a dedicated IAM user for deployment. Do not use root credentials or grant administrator permissions. Create an access key for the user and attach this policy:
 
 ```json
 {
@@ -25,25 +25,12 @@ Create a dedicated IAM user for deployment. Do not use root credentials or grant
       "Effect": "Allow",
       "Action": "ec2:DescribeInstances",
       "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": "ec2:DescribeSecurityGroups",
-      "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ec2:AuthorizeSecurityGroupIngress",
-        "ec2:RevokeSecurityGroupIngress"
-      ],
-      "Resource": "arn:aws:ec2:<REGION>:<ACCOUNT_ID>:security-group/<SECURITY_GROUP_ID>"
     }
   ]
 }
 ```
 
-The access key is only shown at creation. Store it in GitHub as described below, rotate it periodically, and never commit or share it. The policy lets the workflow find tagged instances and temporarily open SSH only on the app's security group.
+The access key is only shown at creation. Store it in GitHub as described below, rotate it periodically, and never commit or share it. The workflow only uses this key to find the running EC2 instance by its tag.
 
 ## 3. Add GitHub Actions variables and secrets
 
@@ -55,7 +42,6 @@ Add these **repository variables**:
 | --- | --- |
 | `AWS_REGION` | AWS region for the EC2 instance, such as `ap-south-1` |
 | `DOCKERHUB_USERNAME` | Your lowercase Docker Hub username |
-| `EC2_SECURITY_GROUP_ID` | Security group ID attached to the EC2 instance, such as `sg-0123456789abcdef0` |
 | `EC2_SSH_USER` | `ubuntu` for Ubuntu Server |
 
 Add these **repository secrets**:
@@ -78,12 +64,11 @@ In the AWS Console, open **EC2 → Instances → Launch instances**:
 2. Select an instance size appropriate for the app (for a small test, `t3.small` is a starting point).
 3. Create or select an EC2 key pair. Save its private `.pem` file; it cannot be downloaded again later. The private key must match the key pair selected for this instance.
 4. Configure networking with a security group. Enable a public IPv4 address so a GitHub-hosted runner can reach the instance. Add the tag `Application=peopleboard`.
-5. Set the GitHub variable `EC2_SECURITY_GROUP_ID` to this security group's ID.
-6. Launch the instance and wait until it is running and has a public IPv4 address.
+5. Launch the instance and wait until it is running and has a public IPv4 address.
 
-The workflow opens inbound TCP 22 only from the current GitHub runner's public IP for the deployment, then removes that rule. Do not add a permanent `0.0.0.0/0` SSH rule. Allow inbound web traffic on port 80 for a smoke test, or preferably allow it only from an Application Load Balancer. Keep ports 5000 and 5432 closed to the internet.
+You manage the security group. It must allow inbound SSH (TCP 22) from the GitHub runner for deployments, and inbound web traffic on port 80 for a smoke test or from an Application Load Balancer in production. Keep ports 5000 and 5432 closed to the internet. This workflow does not open or close any ports.
 
-The GitHub-hosted runner needs to reach the EC2 public IP. For an EC2 instance in a private subnet, this setup requires a self-hosted runner with network access to that VPC instead.
+The GitHub-hosted runner needs to reach the EC2 public IP. GitHub-hosted runner IPs can change; avoid opening SSH to `0.0.0.0/0`. Use a self-hosted runner with a stable IP, or another restricted network arrangement that allows the GitHub runner to reach SSH. For a private-subnet instance, use a self-hosted runner with access to that VPC.
 
 ## 5. Prepare RDS
 
@@ -99,4 +84,4 @@ Check the app at `http://<EC2_PUBLIC_IP>/` for a temporary HTTP test, or use the
 
 Launch the replacement with the **same key pair**, security group, and `Application=peopleboard` tag. After it is running and SSH is ready, run the workflow manually from GitHub Actions. It discovers the replacement's current public IP, so you do not need to update the host address in GitHub. With this SSH-only approach, a newly launched instance does not receive the app until a workflow run is triggered.
 
-If deployment fails, check the workflow logs, the EC2 public IP and tag, the key pair/private key match, the security group ID and temporary SSH rule, Docker Hub repository visibility, and RDS connectivity. App data remains on RDS, not in replaceable containers.
+If deployment fails, check the workflow logs, the EC2 public IP and tag, the key pair/private key match, the SSH security-group rule and network path, Docker Hub repository visibility, and RDS connectivity. App data remains on RDS, not in replaceable containers.

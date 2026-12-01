@@ -31,7 +31,6 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
-      EC2_SECURITY_GROUP_ID: ${{ vars.EC2_SECURITY_GROUP_ID }}
       EC2_SSH_USER: ${{ vars.EC2_SSH_USER }}
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +39,6 @@ jobs:
         run: |
           test -n "$AWS_REGION" || { echo "Set the AWS_REGION repository variable"; exit 1; }
           test -n "$DOCKERHUB_USERNAME" || { echo "Set the DOCKERHUB_USERNAME repository variable"; exit 1; }
-          test -n "$EC2_SECURITY_GROUP_ID" || { echo "Set the EC2_SECURITY_GROUP_ID repository variable"; exit 1; }
           test -n "$EC2_SSH_USER" || { echo "Set the EC2_SSH_USER repository variable"; exit 1; }
 
       - uses: docker/setup-buildx-action@v3
@@ -108,20 +106,11 @@ jobs:
             exit 1
           fi
 
-          RULE_ADDED=false
-          RUNNER_CIDR=""
           WORK_DIR=$(mktemp -d)
           KEY_FILE="$WORK_DIR/ec2_key"
           KNOWN_HOSTS="$WORK_DIR/known_hosts"
 
           cleanup() {
-            if [ "$RULE_ADDED" = true ]; then
-              aws ec2 revoke-security-group-ingress \
-                --group-id "$EC2_SECURITY_GROUP_ID" \
-                --protocol tcp \
-                --port 22 \
-                --cidr "$RUNNER_CIDR" >/dev/null || echo "Warning: failed to remove temporary SSH rule."
-            fi
             rm -rf "$WORK_DIR"
           }
           trap cleanup EXIT
@@ -131,26 +120,6 @@ jobs:
           chmod 600 "$KEY_FILE" "$WORK_DIR/.env"
           ssh-keygen -y -f "$KEY_FILE" >/dev/null
           SSH_OPTS=(-i "$KEY_FILE" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" -o ConnectTimeout=10)
-
-          RUNNER_IP=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
-          if [[ ! "$RUNNER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Could not determine the GitHub runner's public IPv4 address."
-            exit 1
-          fi
-          RUNNER_CIDR="${RUNNER_IP}/32"
-          if aws ec2 authorize-security-group-ingress \
-            --group-id "$EC2_SECURITY_GROUP_ID" \
-            --protocol tcp \
-            --port 22 \
-            --cidr "$RUNNER_CIDR" >/dev/null; then
-            RULE_ADDED=true
-          elif ! aws ec2 describe-security-groups \
-            --group-ids "$EC2_SECURITY_GROUP_ID" \
-            --output json | jq -e --arg cidr "$RUNNER_CIDR" \
-              '[.SecurityGroups[0].IpPermissions[]? | select(.IpProtocol == "tcp" and .FromPort == 22 and .ToPort == 22) | .IpRanges[]?.CidrIp] | index($cidr) != null' >/dev/null; then
-            echo "Could not temporarily allow SSH from the GitHub runner."
-            exit 1
-          fi
 
           for host in "${HOSTS[@]}"; do
             target="${EC2_SSH_USER}@${host}"

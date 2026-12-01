@@ -20,9 +20,9 @@ fi
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
-  systemctl enable --now docker
 fi
 
+systemctl enable --now docker
 export DOCKERHUB_USERNAME IMAGE_TAG
 docker compose --env-file .env -f compose.yaml pull
 docker compose --env-file .env -f compose.yaml up -d --remove-orphans --wait --wait-timeout 180

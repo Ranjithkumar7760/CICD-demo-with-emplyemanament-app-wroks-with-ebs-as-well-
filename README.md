@@ -108,7 +108,7 @@ docker compose logs --tail=100 backend frontend
 
 The server Compose file uses the external database from `.env`; it does not start a PostgreSQL container. Nginx proxies `/api` to the private backend container, and only the frontend port is published. For EC2-specific setup, see [DEPLOY_EC2.md](DEPLOY_EC2.md). For AWS Elastic Beanstalk with Docker Compose and Amazon RDS, follow [DEPLOY_EB.md](DEPLOY_EB.md). Its EB-specific source ignore file excludes local `.env` credentials from deployment bundles.
 
-For automated EC2 deployments, the GitHub Actions workflow tests the backend, builds and pushes Docker Hub images, then deploys over SSH using AWS access keys and the EC2 key-pair private key stored in GitHub Actions secrets. It discovers instances by tag and temporarily opens SSH from the GitHub runner's IP. Follow [DEPLOY_EC2.md](DEPLOY_EC2.md) to configure AWS, Docker Hub, and GitHub.
+For automated EC2 deployments, the GitHub Actions workflow tests the backend, builds and pushes Docker Hub images, then deploys over SSH using AWS access keys and the EC2 key-pair private key stored in GitHub Actions secrets. It discovers instances by tag and does not modify security groups or ports. Follow [DEPLOY_EC2.md](DEPLOY_EC2.md) to configure AWS, Docker Hub, and GitHub.
 
 Standalone builds:
 
