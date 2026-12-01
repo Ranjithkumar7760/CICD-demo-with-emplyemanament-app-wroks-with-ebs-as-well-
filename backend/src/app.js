@@ -11,6 +11,8 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { query } from './db/database.js';
 
 export const app = express();
+let lastReadinessError;
+
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigin }));
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: 'draft-7', legacyHeaders: false }));
@@ -20,8 +22,14 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 app.get('/api/ready', async (req, res) => {
 	try {
 		await query('SELECT 1');
+		lastReadinessError = undefined;
 		res.json({ status: 'ready' });
-	} catch {
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (message !== lastReadinessError) {
+			console.error('Database readiness check failed:', message);
+			lastReadinessError = message;
+		}
 		res.status(503).json({ status: 'unavailable' });
 	}
 });

@@ -25,5 +25,9 @@ fi
 systemctl enable --now docker
 export DOCKERHUB_USERNAME IMAGE_TAG
 docker compose --env-file .env -f compose.yaml pull
-docker compose --env-file .env -f compose.yaml up -d --remove-orphans --wait --wait-timeout 180
+if ! docker compose --env-file .env -f compose.yaml up -d --remove-orphans --wait --wait-timeout 180; then
+  echo "Deployment failed; recent backend logs follow:" >&2
+  docker compose --env-file .env -f compose.yaml logs --no-color --tail=100 backend >&2
+  exit 1
+fi
 docker compose --env-file .env -f compose.yaml ps
