@@ -1,4 +1,4 @@
-# Peopleboard Employee Management System
+# Peopleboard Employee Management System by afroz
 
 A production-style employee directory with a React/Vite frontend, Express REST API, and PostgreSQL database. The application supports employee CRUD, search, filtering, pagination, dashboard metrics, validation, secure headers, rate limiting, structured error responses, and Docker deployment.
 
